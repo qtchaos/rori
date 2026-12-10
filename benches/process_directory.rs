@@ -1,8 +1,7 @@
 #![allow(clippy::significant_drop_tightening)]
 use criterion::{Criterion, criterion_group, criterion_main};
-
 use log::warn;
-use rori::{Conf, Dimension, process_world};
+use rori::{Config, Dimension, Policy, process_world};
 
 fn bench_dry_process_directory(c: &mut Criterion) {
     let path = std::path::Path::new("benches/test_data");
@@ -17,32 +16,22 @@ fn bench_dry_process_directory(c: &mut Criterion) {
             warn!("Failed to set thread pool size: {e}, using default");
         });
 
-    let options = Conf {
-        dry_run,
-        inhabited_time_threshold: inhabited_time,
-        delete_regions: false,
-        no_progress: true,
-    };
+    let options = Config::new()
+        .with_policy(Policy::Chunks)
+        .with_dry_run(dry_run)
+        .with_inhabited_time(inhabited_time)
+        .with_progress(false)
+        .with_dimensions(Dimension::ALL);
 
     c.bench_function("process_directory_partial_1kb", |b| {
         b.iter(|| {
-            process_world(
-                path,
-                &options,
-                &[Dimension::Overworld, Dimension::Nether, Dimension::End],
-            )
-            .expect("bench process_directory_partial_1kb failed");
+            process_world(path, &options).expect("bench process_directory_partial_1kb failed");
         });
     });
 
     c.bench_function("process_directory_full", |b| {
         b.iter(|| {
-            process_world(
-                path,
-                &options,
-                &[Dimension::Overworld, Dimension::Nether, Dimension::End],
-            )
-            .expect("bench process_directory_full failed");
+            process_world(path, &options).expect("bench process_directory_full failed");
         });
     });
 }

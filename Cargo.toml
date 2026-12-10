@@ -1,6 +1,6 @@
 [package]
 name = "rori"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 readme = "README.md"
 description = "A highly multithreaded tool for deleting inactive chunks or regions in Minecraft worlds, focusing on performance and efficiency, designed to be used for large-scale world management."
@@ -15,7 +15,6 @@ criterion = { package = "codspeed-criterion-compat", version = "3.0.5", default-
 [dependencies]
 clap = { version = "4.5.42", features = ["derive"] }
 env_logger = { version = "0.11.8", default-features = false }
-fastanvil = { version = "0.31.0", default-features = false }
 flate2 = { version = "1.1.5", default-features = false }
 libdeflater = "1.22"
 indicatif = { version = "0.18.0", default-features = false }

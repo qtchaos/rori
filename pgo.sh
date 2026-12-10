@@ -1,31 +1,57 @@
-# https://kobzol.github.io/rust/cargo/2023/07/28/rust-cargo-pgo.html
+#!/usr/bin/env bash
+# Builds a profile-guided release binary.
+set -euo pipefail
 
-# Initially build with PGO enabled
-cargo pgo build -- --bin rori
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+cd "$root"
 
-# Copy regions so we can run write benchmarks
-mkdir -p benches/test_write
-cp -r benches/test_data/* benches/test_write
+out=$(realpath -m "${PGO_DIR:-target/pgo}")
+if [[ $out == / ]]; then
+  echo "refusing to use / as PGO_DIR" >&2
+  exit 1
+fi
 
-# Gather data for PGO
-./target/x86_64-unknown-linux-gnu/release/rori -- benches/test_write
+profdata=$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata
+if [[ ! -x $profdata ]]; then
+  echo "llvm-profdata not found; run: rustup component add llvm-tools-preview" >&2
+  exit 1
+fi
 
-# Clean up the test data after running benchmarks
-rm -rf benches/test_write/*
+# RUSTFLAGS replaces build.rustflags from .cargo/config.toml instead of adding to it, so the
+# target flags are mirrored here. Keep them in sync with that file. `out` is absolute because
+# cargo runs each dependency's rustc in that package's directory.
+target_flags=(-C target-cpu=native -C target-feature=+sse2,+sse3,+sse4.1,+sse4.2,+avx,+avx2)
+threads=$(nproc)
 
-# Build instrumented binary with BOLT+PGO
-cargo pgo bolt build --with-pgo -- --bin rori
+rm -rf "$out"
+mkdir -p "$out/data"
 
-mkdir -p benches/test_write
+echo "==> building instrumented binary"
+RUSTFLAGS="${target_flags[*]} -C profile-generate=$out/data" cargo build --release
+cp target/release/rori "$out/rori-instrumented"
+# Build scripts are instrumented too and leave profiles behind; drop them so only the training
+# runs shape the optimization.
+rm -f "$out"/data/*.profraw
 
-# Copy regions again for the next benchmark
-cp -r benches/test_data/* benches/test_write
+echo "==> training on benches/test_data"
+cp -a benches/test_data "$out/chunks"
+cp -a benches/test_data "$out/regions"
+export LLVM_PROFILE_FILE="$out/data/%p-%m.profraw"
+bin="$out/rori-instrumented"
+"$bin" benches/test_data --dry-run --no-progress --threads "$threads" --inhabited-time 200 >/dev/null
+"$bin" benches/test_data --dry-run --no-progress --threads 1 --inhabited-time 200 >/dev/null
+"$bin" "$out/chunks" --no-progress --threads "$threads" --inhabited-time 200 >/dev/null
+"$bin" "$out/regions" --no-progress --threads "$threads" --inhabited-time 200 --delete-regions >/dev/null
+rm -rf "$out/chunks" "$out/regions"
+unset LLVM_PROFILE_FILE
 
-# Run benchmarks for BOLT
-./target/x86_64-unknown-linux-gnu/release/rori-bolt-instrumented -- benches/test_write
+echo "==> merging $(find "$out/data" -name '*.profraw' | wc -l) profiles"
+"$profdata" merge -o "$out/merged.profdata" "$out"/data/*.profraw
 
-# Clean up the test data after running benchmarks
-rm -rf benches/test_write
+echo "==> rebuilding with -Cprofile-use"
+RUSTFLAGS="${target_flags[*]} -C profile-use=$out/merged.profdata -C llvm-args=-pgo-warn-missing-function" \
+  cargo build --release
+cp target/release/rori "$out/rori-pgo"
 
-# Optimize the binary with BOLT and PGO
-cargo pgo bolt optimize --with-pgo -- --bin rori
+printf '\nPGO binary: %s bytes at %s\n' "$(wc -c < "$out/rori-pgo")" "$out/rori-pgo"
+printf 'target/release/rori is this build; run `cargo build --release` to get the normal one back\n'

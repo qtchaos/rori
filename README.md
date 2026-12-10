@@ -4,22 +4,50 @@ A highly multithreaded tool for deleting inactive chunks or regions in Minecraft
 
 ## Benchmarks
 
-These figures should be taken as a rough estimate, as performance can vary based on system configuration. I used a Ryzen 5 5500 (6 cores, 12 threads) with 32GB of RAM and an NVMe SSD capable of 7000 MB/s read and 5000 MB/s write speeds.
+Measured on a Ryzen 5 5500 (6 cores / 12 threads), 32 GB RAM, NVMe SSD, CachyOS (kernel 7.3.7).
 
-### 1600 regions (1620529 chunks)
-bold = current version
+### Scan only (dry run)
 
-| Tool               | Time (s) | Dry Run Time (s) | Threads | Chunks per Second |
-| ------------------ | -------- | ---------------- | ------- | ----------------- |
-| **rori 0.3 (regions)** | 3.98     | 4.13         | 12      | 407168            |
-| **rori 0.3**           | 4.06     | 4.35         | 12      | 399145            |
-| rori 0.2 (regions) | 6.7      | 6.01             | 12      | 241870            |
-| rori 0.2           | 6.78     | 5.82             | 12      | 239016            |
-| **rori 0.3 (4 threads)**| 8.86     | 8.94        | **4**   | 182903             |
-| thanos             | 16.3     | N/A              | 4       | 99418             |
-| **rori 0.3 (1 thread)**| 36     | 33             | **1**   | 49000             |
-| PotatoPeeler       | 126.7    | 137.5            | 12      | 12790             |
-| ChunkCleaner       | N/A      | 610              | N/A     | 2656              |
+| Tool | Version | Time | Throughput | Peak RSS |
+| --- | --- | ---: | ---: | ---: |
+| **rori** | 0.4.0 | **0.92 s** | ~1.0M chunks/s | 109 MiB |
+| PotatoPeeler | 1.3.0 | 24.88 s | 36,925 chunks/s | 364 MiB |
+| ChunkCleaner | 0.0.12 | 121.00 s | 7,593 chunks/s | 13 MiB |
+
+### Prune
+
+| Tool | Granularity | Time | Chunks kept | Chunks/s | Region files left | Size after | Peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **rori (chunks)** | chunk | **2.29 s** | 23,409 | 401,647 | 565 | 188 MB | 150 MiB |
+| **rori (regions)** | region | **1.72 s** | 542,182 | 534,164 | 565 | 4,047 MB | 95 MiB |
+| Thanos | chunk | 5.64 s | 23,409 | 163,012 | 565 | 188 MB | 281 MiB |
+| PotatoPeeler | chunk | 30.05 s | 23,409 | 30,572 | 1,600 | 197 MB | 364 MiB |
+| ChunkCleaner | region | 141.60 s | 542,182 | 6,489 | 565 | 4,047 MB | 17 MiB |
+
+### Thread scaling
+
+Prune time on a 400-region dataset (230,509 chunks):
+
+| Tool | 1 thread | 4 threads | 12 threads |
+| --- | ---: | ---: | ---: |
+| **rori (chunks)** | **2.92 s** | **1.37 s** | **0.59 s** |
+| Thanos | 9.88 s | 3.07 s | 1.76 s |
+| PotatoPeeler | 47.74 s | 15.35 s | 7.69 s |
+| ChunkCleaner | - | - | 36.40 s |
+
+The 1,600-region dataset holds 918,788 chunks (6.24 GB); every tool ran at a 200-tick threshold
+with 12 threads, with three runs each to average out results.
+
+### Profile-guided builds
+
+`./pgo.sh` builds a PGO binary to squeeze out more performance.
+
+| | Release | PGO | Change |
+| --- | ---: | ---: | ---: |
+| Scan, 12 threads | 790 ms | 723 ms | −8.5% |
+| Scan, 1 thread | 5.97 s | 5.83 s | −2.3% |
+| Prune CPU time, 400 regions | 2.92 s | 2.83 s | −3% |
+| Binary size | 1,248,952 B | 1,200,488 B | −3.9% |
 
 ## Chunk vs Region Mode
 
@@ -39,6 +67,27 @@ Process a specific region directory:
 ```bash
 rori /path/to/world/region --dry-run
 ```
+
+### Library Use
+
+```rust
+use std::path::Path;
+
+use rori::{Config, Dimension, Policy, process_world};
+
+let config = Config::new()
+    .with_dimensions([Dimension::Overworld])
+    .with_inhabited_time(200)
+    .with_policy(Policy::Regions)
+    .with_dry_run(true);
+
+let result = process_world(Path::new("/path/to/world"), &config)?;
+println!("{} regions compacted", result.compacted_regions);
+```
+
+Scan one region file for inspection with `load_region`, which returns a `Region` whose
+`chunk(x, z)` accessor returns `Option<&Chunk>` and whose `chunks()` returns every present
+chunk.
 
 ### Dimension Selection
 
@@ -82,6 +131,10 @@ rori /path/to/world --dimension overworld --threads 8
 | `--delete-regions`      | `false`           | Delete entire regions instead of individual chunks when no inhabited chunks exist |
 | `-d` `--dimension`      | `all`             | Which dimension(s) to process: `all`, `overworld`, `nether`, or `end`            |
 | `--no-progress`         | `false`           | Disable progress bar                                                              |
+
+## Crash safety
+
+Each region file is replaced atomically to ensure that no data can be corrupted if the pruning process dies abruptly. The compacted region is first written to a temporary file, then flushed to the disk and renamed to the original to overwrite it. If the program dies before renaming to the original then a temporary file is left on disk (`*.rori-tmp`) and are ignored by the directory scan.
 
 ## Building
 

@@ -1,21 +1,40 @@
+//! NBT tag parsing: a cursor that reads big-endian values and skips the rest.
+//!
+//! Malformed input yields [`NbtError`] rather than a panic, because release builds abort on
+//! panic and a bad chunk must not end the run.
+
 use std::io::ErrorKind;
 
-use memchr::memmem;
-
-// Const error messages to avoid allocations in hot paths
+/// Negative array length in the NBT stream.
 pub const ERR_NEGATIVE_ARRAY: &str = "Negative array length";
+
+/// Negative list length in the NBT stream.
 pub const ERR_NEGATIVE_LIST: &str = "Negative list length";
+
+/// A length calculation overflowed `usize`.
 pub const ERR_SIZE_OVERFLOW: &str = "Size overflow";
+
+/// The root tag is not a compound.
 pub const ERR_NOT_COMPOUND: &str = "Root tag is not a compound";
+
+/// The tag byte is not a valid NBT tag type.
 pub const ERR_UNKNOWN_TAG: &str = "Unknown NBT tag type";
+
+/// The searched field does not exist in the compound.
 pub const ERR_NOT_FOUND: &str = "Field not found";
+
+/// The field exists but holds an array, list, or compound instead of a scalar.
+pub const ERR_UNSUPPORTED_VALUE: &str = "Field value has an unsupported tag type";
+
 const ERR_UNEXPECTED_EOF: &str = "unexpected EOF while parsing NBT";
-pub(crate) const INHABITED_TIME_TAG: &[u8] = b"\x04\x00\x0dInhabitedTime";
 
 #[derive(Debug)]
 pub enum NbtError {
+    /// The payload ended before a value could be read.
     IoError(std::io::Error),
+    /// The stream is structurally invalid.
     InvalidFormat(String),
+    /// The requested field is absent from the compound.
     FieldNotFound(Vec<u8>),
 }
 
@@ -37,6 +56,7 @@ impl std::fmt::Display for NbtError {
         }
     }
 }
+
 impl std::error::Error for NbtError {}
 
 /// Helper to generate cold EOF error
@@ -49,6 +69,7 @@ fn eof_error() -> NbtError {
     ))
 }
 
+/// NBT tag identifiers, as stored in the first byte of every tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum NbtTag {
@@ -67,6 +88,7 @@ pub enum NbtTag {
     LongArray = 12,
 }
 
+/// Scalar NBT values that the field search can return.
 #[derive(Debug, Clone, PartialEq)]
 #[repr(u8)]
 pub enum NbtValue {
@@ -98,21 +120,32 @@ const TAG_LOOKUP: [Option<NbtTag>; 256] = {
 };
 
 impl NbtTag {
+    /// Maps a raw tag byte to its tag type.
+    ///
+    /// # Errors
+    /// Returns [`NbtError::InvalidFormat`] for bytes outside `0..=12`.
     #[inline]
     pub fn from_u8(value: u8) -> Result<Self, NbtError> {
         TAG_LOOKUP[value as usize].ok_or_else(|| NbtError::InvalidFormat(ERR_UNKNOWN_TAG.into()))
     }
 }
+
+/// Cursor over a byte slice that reads big-endian NBT values and skips the rest.
+///
+/// The reader never panics on malformed input: every length taken from the stream is checked
+/// against the remaining bytes before it is used.
 pub struct NbtReader<'a> {
     data: &'a [u8],
 }
 
 impl<'a> NbtReader<'a> {
+    /// Wraps a byte slice that starts at the first tag of a root compound.
     #[must_use]
     pub const fn new(data: &'a [u8]) -> Self {
         Self { data }
     }
 
+    /// Returns how many bytes have been consumed, given the original slice.
     #[inline]
     #[must_use]
     pub const fn position(&self, original_data: &'a [u8]) -> usize {
@@ -121,12 +154,9 @@ impl<'a> NbtReader<'a> {
 
     #[inline(always)]
     pub fn read_u8(&mut self) -> Result<u8, NbtError> {
-        if self.data.is_empty() {
-            return Err(eof_error());
-        }
-        let byte = unsafe { *self.data.get_unchecked(0) };
-        self.data = unsafe { self.data.get_unchecked(1..) };
-        Ok(byte)
+        let (byte, rest) = self.data.split_first().ok_or_else(eof_error)?;
+        self.data = rest;
+        Ok(*byte)
     }
 
     #[inline]
@@ -136,15 +166,11 @@ impl<'a> NbtReader<'a> {
 
     #[inline(always)]
     pub fn read_u16_be(&mut self) -> Result<u16, NbtError> {
-        if self.data.len() >= 2 {
-            // Use unaligned read for better performance on modern CPUs
-            let v =
-                unsafe { u16::from_be(std::ptr::read_unaligned(self.data.as_ptr().cast::<u16>())) };
-            self.data = unsafe { self.data.get_unchecked(2..) };
-            Ok(v)
-        } else {
-            Err(eof_error())
-        }
+        let Some((bytes, rest)) = self.data.split_first_chunk::<2>() else {
+            return Err(eof_error());
+        };
+        self.data = rest;
+        Ok(u16::from_be_bytes(*bytes))
     }
 
     #[inline]
@@ -154,20 +180,11 @@ impl<'a> NbtReader<'a> {
 
     #[inline]
     pub fn read_u32_be(&mut self) -> Result<u32, NbtError> {
-        if self.data.len() >= 4 {
-            let v = u32::from_be_bytes(unsafe {
-                [
-                    *self.data.get_unchecked(0),
-                    *self.data.get_unchecked(1),
-                    *self.data.get_unchecked(2),
-                    *self.data.get_unchecked(3),
-                ]
-            });
-            self.data = unsafe { self.data.get_unchecked(4..) };
-            Ok(v)
-        } else {
-            Err(eof_error())
-        }
+        let Some((bytes, rest)) = self.data.split_first_chunk::<4>() else {
+            return Err(eof_error());
+        };
+        self.data = rest;
+        Ok(u32::from_be_bytes(*bytes))
     }
 
     #[inline]
@@ -177,24 +194,11 @@ impl<'a> NbtReader<'a> {
 
     #[inline]
     pub fn read_u64_be(&mut self) -> Result<u64, NbtError> {
-        if self.data.len() >= 8 {
-            let v = u64::from_be_bytes(unsafe {
-                [
-                    *self.data.get_unchecked(0),
-                    *self.data.get_unchecked(1),
-                    *self.data.get_unchecked(2),
-                    *self.data.get_unchecked(3),
-                    *self.data.get_unchecked(4),
-                    *self.data.get_unchecked(5),
-                    *self.data.get_unchecked(6),
-                    *self.data.get_unchecked(7),
-                ]
-            });
-            self.data = unsafe { self.data.get_unchecked(8..) };
-            Ok(v)
-        } else {
-            Err(eof_error())
-        }
+        let Some((bytes, rest)) = self.data.split_first_chunk::<8>() else {
+            return Err(eof_error());
+        };
+        self.data = rest;
+        Ok(u64::from_be_bytes(*bytes))
     }
 
     #[inline]
@@ -212,22 +216,22 @@ impl<'a> NbtReader<'a> {
         self.read_u64_be().map(f64::from_bits)
     }
 
+    /// Reads a length-prefixed string, decoding it lossily.
+    ///
+    /// Minecraft stores names as modified UTF-8, so invalid sequences become replacement
+    /// characters instead of an error.
     #[inline]
     pub fn read_string(&mut self) -> Result<String, NbtError> {
         let length = self.read_u16_be()? as usize;
-        let string = unsafe { self.data.get_unchecked(..length) };
-        self.data = unsafe { self.data.get_unchecked(length..) };
+        let (string, rest) = self.data.split_at_checked(length).ok_or_else(eof_error)?;
+        self.data = rest;
         Ok(String::from_utf8_lossy(string).into_owned())
     }
 
     #[inline(always)]
     pub fn skip_bytes(&mut self, count: usize) -> Result<(), NbtError> {
-        if self.data.len() >= count {
-            self.data = unsafe { self.data.get_unchecked(count..) };
-            Ok(())
-        } else {
-            Err(eof_error())
-        }
+        self.data = self.data.get(count..).ok_or_else(eof_error)?;
+        Ok(())
     }
 
     #[inline(always)]
@@ -343,12 +347,19 @@ impl<'a> NbtReader<'a> {
         }
     }
 
+    /// Skips a compound by walking its tags without materializing any values.
+    ///
+    /// # Errors
+    /// Returns [`NbtError`] when the compound is truncated or contains an unknown tag type.
     #[inline]
     pub fn skip_compound(&mut self) -> Result<(), NbtError> {
         loop {
             // Prefetch ahead for better cache performance
+
             #[cfg(target_arch = "x86_64")]
             if self.data.len() >= 128 {
+                // SAFETY: the `len() >= 128` guard above proves that `ptr + 64` is within the
+                // same allocation, and `_mm_prefetch` is a hint that never faults or reads.
                 unsafe {
                     std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(
                         self.data.as_ptr().add(64).cast::<i8>(),
@@ -369,7 +380,13 @@ impl<'a> NbtReader<'a> {
         Ok(())
     }
 
-    // Tries to search for the field, if it's found, then it returns the value and the byte position where it was found
+    /// Searches the current compound for a scalar field.
+    ///
+    /// Returns the value together with the byte offset of that value in `original_data`.
+    ///
+    /// # Errors
+    /// Returns [`NbtError::FieldNotFound`] when the compound ends without a match, and
+    /// [`NbtError::InvalidFormat`] when the matching field holds an array, list, or compound.
     #[inline]
     pub fn search_compound_for_field(
         &mut self,
@@ -388,12 +405,12 @@ impl<'a> NbtReader<'a> {
 
             // If lengths don't match, don't bother comparing bytes
             let is_match = if name_length == field_name_len {
-                if self.data.len() < name_length {
-                    return Err(eof_error());
-                }
-                let m = unsafe { self.data.get_unchecked(..name_length) == field_name };
-                self.data = unsafe { self.data.get_unchecked(name_length..) };
-                m
+                let (name, rest) = self
+                    .data
+                    .split_at_checked(name_length)
+                    .ok_or_else(eof_error)?;
+                self.data = rest;
+                name == field_name
             } else {
                 self.skip_bytes(name_length)?;
                 false
@@ -409,7 +426,15 @@ impl<'a> NbtReader<'a> {
                     NbtTag::Double => NbtValue::Double(self.read_f64_be()?),
                     NbtTag::Float => NbtValue::Float(self.read_f32_be()?),
                     NbtTag::String => NbtValue::String(self.read_string()?),
-                    _ => unimplemented!(),
+                    // Malformed input
+                    NbtTag::End
+                    | NbtTag::ByteArray
+                    | NbtTag::List
+                    | NbtTag::Compound
+                    | NbtTag::IntArray
+                    | NbtTag::LongArray => {
+                        return Err(NbtError::InvalidFormat(ERR_UNSUPPORTED_VALUE.into()));
+                    }
                 };
                 return Ok((Some(val), position));
             }
@@ -418,65 +443,48 @@ impl<'a> NbtReader<'a> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TimeResult {
-    pub time: Option<i64>, // InhabitedTime in ticks
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Gets the `InhabitedTime` field from chunk NBT data.
-///
-/// # Arguments
-/// * `chunk_data` - Raw NBT data from a Minecraft chunk
-///
-#[inline]
-pub fn get_inhabited_time(chunk_data: &[u8]) -> Result<TimeResult, NbtError> {
-    const INHABITED_TIME: &[u8] = b"InhabitedTime";
-
-    // Prefetch the beginning of the chunk data into cache.
-    // Use a compile-time cfg check instead of is_x86_feature_detected!, which
-    // allocates a thread-local on first access and causes Valgrind false positives.
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse"))]
-    if chunk_data.len() >= 64 {
-        unsafe {
-            std::arch::x86_64::_mm_prefetch(
-                chunk_data.as_ptr().cast::<i8>(),
-                std::arch::x86_64::_MM_HINT_T0,
-            );
-        }
+    #[test]
+    fn read_string_rejects_length_beyond_buffer() {
+        // The length prefix claims five bytes while only two remain.
+        let mut reader = NbtReader::new(&[0, 5, b'a', b'b']);
+        let error = reader
+            .read_string()
+            .expect_err("a truncated string must be rejected");
+        assert!(
+            matches!(error, NbtError::IoError(_)),
+            "unexpected error: {error}"
+        );
     }
 
-    let mut reader = NbtReader::new(chunk_data);
-
-    // Read root compound tag
-    let tag_type = NbtTag::from_u8(reader.read_u8()?)?;
-    if tag_type != NbtTag::Compound {
-        return Err(NbtError::InvalidFormat(ERR_NOT_COMPOUND.into()));
+    #[test]
+    fn read_string_consumes_exactly_its_bytes() {
+        let mut reader = NbtReader::new(&[0, 3, b'a', b'b', b'c', 9]);
+        assert_eq!(reader.read_string().expect("valid string"), "abc");
+        assert_eq!(reader.read_u8().expect("trailing byte"), 9);
     }
 
-    // Skip root tag name
-    reader.skip_string()?;
+    #[test]
+    fn search_reports_unsupported_value_instead_of_panicking() {
+        let mut data = vec![10u8, 0, 0]; // root compound with an empty name
+        data.push(9); // tag type List
+        data.extend_from_slice(&13u16.to_be_bytes());
+        data.extend_from_slice(b"InhabitedTime");
+        data.extend_from_slice(&[0, 0, 0, 0]); // empty list
+        data.push(0); // end of compound
 
-    // Search through the root compound for InhabitedTime.
-    // search_compound_for_field returning Ok already guarantees the field was found,
-    // so no further byte_pos check is needed (and byte_pos == 0 would be a valid offset).
-    let (time, _byte_pos) = reader.search_compound_for_field(INHABITED_TIME, chunk_data)?;
-    if let Some(NbtValue::Long(time)) = time {
-        Ok(TimeResult { time: Some(time) })
-    } else {
-        Err(NbtError::InvalidFormat(ERR_NOT_FOUND.into()))
-    }
-}
-
-#[inline]
-#[must_use]
-pub fn find_inhabited_time_fast(chunk_data: &[u8]) -> Option<TimeResult> {
-    let value_start = memmem::find(chunk_data, INHABITED_TIME_TAG)? + INHABITED_TIME_TAG.len();
-    let value = chunk_data.get(value_start..value_start + 8)?;
-    let time = i64::from_be_bytes(value.try_into().ok()?);
-
-    if time >= 0 {
-        Some(TimeResult { time: Some(time) })
-    } else {
-        None
+        let mut reader = NbtReader::new(&data);
+        assert_eq!(reader.read_u8().expect("root tag"), 10);
+        reader.skip_string().expect("root name");
+        let error = reader
+            .search_compound_for_field(b"InhabitedTime", &data)
+            .expect_err("a list value must be reported, not panic");
+        assert!(
+            matches!(error, NbtError::InvalidFormat(_)),
+            "unexpected error: {error}"
+        );
     }
 }
