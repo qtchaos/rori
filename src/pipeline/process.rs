@@ -2,10 +2,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use indicatif::{ProgressBar, ProgressStyle};
-use log::{debug, error, info, trace, warn};
+use log::{debug, trace, warn};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 
 use crate::disk::rewrite::rewrite_region;
@@ -13,8 +14,9 @@ use crate::disk::scan::{ScannedRegion, scan_region};
 use crate::error::ProcessError;
 use crate::pipeline::policy::{Action, Config, decide};
 use crate::pipeline::results::{
-    DimensionResult, ProcessingResult, RegionOutcome, Totals, log_timing_summary,
+    DimensionResult, ProcessingResult, RegionFailure, RegionOutcome, Totals, log_timing_summary,
 };
+use crate::progress;
 use crate::timing::StageTimings;
 use crate::world::{Dimension, Layout};
 
@@ -28,7 +30,6 @@ use crate::world::{Dimension, Layout};
 /// [`ProcessError::IoError`] when a directory cannot be read.
 pub fn process_world(path: &Path, config: &Config) -> Result<ProcessingResult, ProcessError> {
     let layout = Layout::detect(path, config.format);
-    info!("{}", layout.describe());
 
     if layout == Layout::RegionDirectory {
         let result = process_directory(path, config, Dimension::Overworld)?;
@@ -45,6 +46,7 @@ fn process_dimensions(
     layout: &Layout,
 ) -> Result<ProcessingResult, ProcessError> {
     let mut results = Vec::new();
+    let mut last_error = None;
 
     for &dimension in &config.dimensions {
         let dimension_path = layout.region_dir(root, dimension);
@@ -64,13 +66,18 @@ fn process_dimensions(
                 debug!("No region files found in {} dimension", dimension.name());
             }
             Err(error) => {
-                warn!("Failed to process {} dimension: {error}", dimension.name());
+                warn!(
+                    "could not process the {} dimension: {error}",
+                    dimension.name()
+                );
+                last_error = Some(error);
             }
         }
     }
 
     if results.is_empty() {
-        return Err(ProcessError::NoFilesFound);
+        // Report why the dimensions failed rather than claiming the world is empty.
+        return Err(last_error.unwrap_or(ProcessError::NoFilesFound));
     }
 
     Ok(ProcessingResult::from_dimensions(results))
@@ -83,7 +90,7 @@ fn process_directory(
     dimension: Dimension,
 ) -> Result<DimensionResult, ProcessError> {
     let start = Instant::now();
-    let region_files = region_files_in(path);
+    let region_files = region_files_in(path)?;
     debug!(
         "Found {} region files in {} (took {:.2?})",
         region_files.len(),
@@ -92,33 +99,43 @@ fn process_directory(
     );
 
     if region_files.is_empty() {
-        warn!("No .mca files found in directory: {}", path.display());
         return Err(ProcessError::NoFilesFound);
     }
 
-    let progress = config
+    let bar = config
         .show_progress
-        .then(|| progress_bar(region_files.len(), dimension));
+        .then(|| region_progress(region_files.len(), dimension));
 
+    // A failed region is rare, so failures are gathered through a lock instead of carrying a
+    // `Result` for every region: the scan loop stays a `filter_map` over successful outcomes,
+    // which the optimizer handles better on the hot path.
+    let failures = Mutex::new(Vec::new());
     let outcomes: Vec<RegionOutcome> = region_files
         .par_iter()
         .filter_map(|region_path| {
             let outcome = process_region(region_path, config);
-            if let Some(progress) = &progress {
-                progress.inc(1);
+            if let Some(bar) = &bar {
+                bar.inc(1);
             }
             match outcome {
                 Ok(outcome) => Some(outcome),
                 Err(error) => {
-                    error!("Failed to process region: {error}");
+                    failures
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(RegionFailure {
+                            path: region_path.clone(),
+                            message: error.to_string(),
+                        });
                     None
                 }
             }
         })
         .collect();
 
-    if let Some(progress) = progress {
-        progress.finish_with_message("done");
+    if let Some(bar) = bar {
+        bar.finish_and_clear();
+        progress::deactivate();
     }
 
     let mut totals = Totals::default();
@@ -127,6 +144,9 @@ fn process_directory(
         totals.record(outcome);
         timings.merge(outcome.stats.timings);
     }
+    let failures = failures
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
 
     log_timing_summary(
         &format!("{} timing summary for {}", dimension.name(), path.display()),
@@ -141,38 +161,47 @@ fn process_directory(
         total_regions: totals.regions,
         compacted_regions: totals.compacted,
         deleted_regions: totals.deleted,
+        failures,
+        unreadable_chunks: timings.scan_failures,
         total_chunk_stats: totals.chunks,
     })
 }
 
 /// Lists `.mca` files in `path`, ignoring temporaries left by an interrupted rewrite.
-fn region_files_in(path: &Path) -> Vec<PathBuf> {
-    fs::read_dir(path)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.extension()
-                .and_then(|extension| extension.to_str())
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("mca"))
-        })
-        .collect()
+fn region_files_in(path: &Path) -> Result<Vec<PathBuf>, ProcessError> {
+    let mut region_files = Vec::new();
+    for entry in fs::read_dir(path)? {
+        let entry_path = entry?.path();
+        let is_region = entry_path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("mca"));
+        if is_region {
+            region_files.push(entry_path);
+        }
+    }
+    Ok(region_files)
 }
 
-fn progress_bar(region_count: usize, dimension: Dimension) -> ProgressBar {
-    let progress = ProgressBar::new(region_count as u64);
-    progress.set_style(
-        ProgressStyle::with_template(&format!(
-            "[{{elapsed_precise}}] [{{bar:40}}] {{pos}}/{{len}} {} - {{msg}}",
-            dimension.name()
-        ))
+/// Builds the bar that tracks one dimension's regions.
+///
+/// The bar is drawn on stderr and disappears when stderr is not a terminal, so a piped run stays
+/// free of escape codes.
+fn region_progress(region_count: usize, dimension: Dimension) -> ProgressBar {
+    let bar = ProgressBar::new(region_count as u64);
+    bar.set_style(
+        ProgressStyle::with_template(
+            "{prefix:<9} {wide_bar:./dim} {pos:>3}/{len:<3} {percent:>3}% · eta {eta}",
+        )
         .unwrap_or_else(|error| {
             warn!("Failed to set progress bar style: {error}, using default");
             ProgressStyle::default_bar()
         }),
     );
-    progress
+    bar.set_prefix(dimension.name());
+    bar.enable_steady_tick(Duration::from_millis(100));
+    progress::activate(&bar);
+    bar
 }
 
 /// Processes one region file and reports what was done.
@@ -316,6 +345,30 @@ mod tests {
             .with_dry_run(false)
             .with_inhabited_time(THRESHOLD)
             .with_progress(false)
+    }
+
+    #[test]
+    fn unreadable_region_is_reported_with_its_reason() {
+        let directory = TestDirectory::new("unreadable-region");
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("benches/test_data/region/r.0.0.mca");
+        fs::copy(source, directory.0.join("r.0.0.mca")).expect("copy region fixture");
+        fs::write(directory.0.join("r.0.1.mca"), [0_u8; 100]).expect("write undersized region");
+
+        let result = process_world(&directory.0, &config()).expect("process region directory");
+
+        assert_eq!(result.total_regions, 1, "the good region still counts");
+        assert_eq!(result.failures.len(), 1);
+        let failure = &result.failures[0];
+        assert_eq!(
+            failure.path.file_name().and_then(|name| name.to_str()),
+            Some("r.0.1.mca")
+        );
+        assert!(
+            failure.message.contains("100 bytes"),
+            "unexpected message: {}",
+            failure.message
+        );
     }
 
     #[test]

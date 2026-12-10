@@ -83,6 +83,11 @@ let config = Config::new()
 
 let result = process_world(Path::new("/path/to/world"), &config)?;
 println!("{} regions compacted", result.compacted_regions);
+
+// Region files that could not be read are reported, not logged or skipped silently.
+for failure in &result.failures {
+    eprintln!("{}: {}", failure.path.display(), failure.message);
+}
 ```
 
 Scan one region file for inspection with `load_region`, which returns a `Region` whose
@@ -125,12 +130,13 @@ rori /path/to/world --dimension overworld --threads 8
 | ----------------------- | ----------------- | --------------------------------------------------------------------------------- |
 | `-h`                    |                   | See the arguments and their usage                                                 |
 | `-v` `--verbose`        |                   | Increased verbosity, `-vv` for traces                                             |
-| `--dry-run`             | `false`           | Enable dry run mode, which only simulates processing without making changes       |
+| `--dry-run`             | `false`           | Report what would happen without changing any file                                |
 | `-t` `--threads`        | `num_cpus::get()` | Number of threads to use for processing regions in parallel                       |
 | `-i` `--inhabited-time` | `100`             | Chunks with InhabitedTime below or equal to this threshold will be deleted        |
-| `--delete-regions`      | `false`           | Delete entire regions instead of individual chunks when no inhabited chunks exist |
+| `--delete-regions`      | `false`           | Delete whole region files instead of individual chunks                            |
 | `-d` `--dimension`      | `all`             | Which dimension(s) to process: `all`, `overworld`, `nether`, or `end`            |
-| `--no-progress`         | `false`           | Disable progress bar                                                              |
+| `--format`              | `auto`            | World layout: `auto`, `legacy` (pre-1.26), or `modern` (1.26+)                    |
+| `--no-progress`         | `false`           | Hide the progress bar                                                             |
 
 ## Chunk vs Region Mode
 

@@ -45,6 +45,8 @@ mod error;
 
 mod pipeline;
 
+mod progress;
+
 mod stats;
 
 mod timing;
@@ -54,8 +56,9 @@ mod world;
 pub use disk::{Chunk, CompressionType, Region, load_region};
 pub use error::ProcessError;
 pub use pipeline::{
-    Action, Config, DimensionResult, Policy, ProcessingResult, RegionOutcome, process_region,
-    process_world,
+    Action, Config, DimensionResult, Policy, ProcessingResult, RegionFailure, RegionOutcome,
+    process_region, process_world,
 };
+pub use progress::log_writer;
 pub use stats::{ChunkStats, RegionStats};
 pub use world::{Dimension, WorldFormat, detect_world_format};

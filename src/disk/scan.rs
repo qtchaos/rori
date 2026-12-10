@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use log::{trace, warn};
+use log::trace;
 use memmap2::{Mmap, MmapOptions};
 use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 
@@ -69,7 +69,7 @@ pub fn scan_region(
 ) -> Result<ScannedRegion, ProcessError> {
     match scan_region_mapped(region_path, min_inhabited_ticks) {
         Ok(scanned) => Ok(scanned),
-        Err(ProcessError::InvalidRegionSize) => Err(ProcessError::InvalidRegionSize),
+        Err(error @ ProcessError::InvalidRegionSize { .. }) => Err(error),
         Err(mmap_error) => {
             // Mapping can fail for reasons unrelated to the contents (permissions, address-space
             // limits, unusual filesystems), so retry once with a plain read.
@@ -176,7 +176,10 @@ fn scan_region_data(
 ) -> Result<(RegionStats, Vec<ScannedChunk>), ProcessError> {
     // A region header is 4 KiB of offsets plus 4 KiB of timestamps.
     if raw_data.len() < 2 * SECTOR_SIZE {
-        return Err(ProcessError::InvalidRegionSize);
+        return Err(ProcessError::InvalidRegionSize {
+            size: raw_data.len(),
+            minimum: 2 * SECTOR_SIZE,
+        });
     }
 
     let mut timings = StageTimings::default();
@@ -253,11 +256,7 @@ fn scan_chunk(
                     scan_failures: 1,
                     ..StageTimings::default()
                 };
-                warn!(
-                    "Error processing chunk {:?}, chunk size: {}",
-                    meta,
-                    meta.end - meta.start
-                );
+                trace!("could not read chunk ({}, {}), keeping it", meta.x, meta.z);
                 (TimeResult::default(), timings)
             });
 

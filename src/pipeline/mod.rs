@@ -8,4 +8,4 @@ pub mod results;
 
 pub use policy::{Action, Config, Policy};
 pub use process::{process_region, process_world};
-pub use results::{DimensionResult, ProcessingResult, RegionOutcome};
+pub use results::{DimensionResult, ProcessingResult, RegionFailure, RegionOutcome};

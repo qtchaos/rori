@@ -1,11 +1,24 @@
 //! Result and statistics types handed back to callers.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::pipeline::policy::Action;
 use crate::stats::{ChunkStats, RegionStats};
 use crate::timing::StageTimings;
 use crate::world::Dimension;
+
+/// A region file that could not be processed, and why.
+///
+/// Failures are reported instead of logged so that a caller can group them, count them, or ignore
+/// them. The run continues past a failure and processes the remaining regions.
+#[derive(Debug, Clone)]
+pub struct RegionFailure {
+    /// The region file that failed.
+    pub path: PathBuf,
+    /// Why it failed, without the path: for example `region file is 0 bytes, needs at least 8192`.
+    pub message: String,
+}
 
 /// Outcome and timings for a single region file.
 /// What processing one region found and did.
@@ -28,6 +41,10 @@ pub struct DimensionResult {
     pub compacted_regions: usize,
     /// Regions that were deleted, or would be in a dry run
     pub deleted_regions: usize,
+    /// Region files that could not be processed, in the order they were found
+    pub failures: Vec<RegionFailure>,
+    /// Chunks whose `InhabitedTime` could not be read, and that were therefore kept
+    pub unreadable_chunks: u32,
     /// Aggregate chunk statistics
     pub total_chunk_stats: ChunkStats,
 }
@@ -43,6 +60,10 @@ pub struct ProcessingResult {
     pub compacted_regions: usize,
     /// Regions that were deleted, or would be in a dry run
     pub deleted_regions: usize,
+    /// Every region file that could not be processed, across all dimensions
+    pub failures: Vec<RegionFailure>,
+    /// Chunks whose `InhabitedTime` could not be read, and that were therefore kept
+    pub unreadable_chunks: u32,
     /// Aggregate chunk statistics
     pub total_chunk_stats: ChunkStats,
 }
@@ -51,11 +72,15 @@ impl ProcessingResult {
     /// Sums per-dimension results into a world-level result.
     pub(crate) fn from_dimensions(dimensions: Vec<DimensionResult>) -> Self {
         let mut totals = Totals::default();
+        let mut failures = Vec::new();
+        let mut unreadable_chunks = 0;
         for dimension in &dimensions {
             totals.regions += dimension.total_regions;
             totals.compacted += dimension.compacted_regions;
             totals.deleted += dimension.deleted_regions;
             totals.chunks.merge(dimension.total_chunk_stats);
+            failures.extend(dimension.failures.iter().cloned());
+            unreadable_chunks += dimension.unreadable_chunks;
         }
 
         Self {
@@ -63,6 +88,8 @@ impl ProcessingResult {
             total_regions: totals.regions,
             compacted_regions: totals.compacted,
             deleted_regions: totals.deleted,
+            failures,
+            unreadable_chunks,
             total_chunk_stats: totals.chunks,
         }
     }
