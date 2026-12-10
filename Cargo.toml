@@ -8,6 +8,7 @@ repository = "https://github.com/qtchaos/rori"
 license = "GNU General Public License v3.0 or later"
 keywords = ["minecraft", "nbt",]
 authors = ["chaos"]
+include = ["/src/**", "/Cargo.toml", "/README.md", "/LICENSE"]
 
 [dev-dependencies]
 criterion = { package = "codspeed-criterion-compat", version = "3.0.5", default-features = false }
