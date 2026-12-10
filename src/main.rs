@@ -1,8 +1,9 @@
-use std::{path::PathBuf, process};
+use std::path::PathBuf;
+use std::process;
 
 use clap::{Parser, ValueEnum};
 use log::{debug, error, info, warn};
-use rori::{Conf, Dimension, WorldFormat, process_world_with_format};
+use rori::{Config, Dimension, Policy, ProcessingResult, WorldFormat, process_world};
 
 #[derive(Debug, Clone, ValueEnum)]
 enum FormatArg {
@@ -39,7 +40,7 @@ enum DimensionArg {
 impl From<DimensionArg> for Vec<Dimension> {
     fn from(arg: DimensionArg) -> Self {
         match arg {
-            DimensionArg::All => vec![Dimension::Overworld, Dimension::Nether, Dimension::End],
+            DimensionArg::All => Dimension::ALL.to_vec(),
             DimensionArg::Overworld => vec![Dimension::Overworld],
             DimensionArg::Nether => vec![Dimension::Nether],
             DimensionArg::End => vec![Dimension::End],
@@ -52,36 +53,28 @@ impl From<DimensionArg> for Vec<Dimension> {
 struct Args {
     /// Path to world directory (will auto-detect dimensions) or specific region directory
     path: PathBuf,
-
     /// Enable dry run mode, which only simulates processing without making changes
     #[arg(long)]
     dry_run: bool,
-
     /// Enable verbose output (-v, -vv for more verbosity)
     #[arg(short, long, action = clap::ArgAction::Count)]
     verbose: u8,
-
     /// Number of threads to use for parallel processing
     #[arg(short, long, default_value_t = std::thread::available_parallelism().map_or(1, std::num::NonZero::get))]
     threads: usize,
-
     /// The cumulative number of ticks players have been in a chunk.
     /// Chunks with `InhabitedTime` below or equal to this threshold will be deleted.
     #[arg(short, long, default_value_t = 100)]
     inhabited_time: u32,
-
     /// If true, delete region instead of chunks
     #[arg(long)]
     delete_regions: bool,
-
     /// No progress bar
     #[arg(long)]
     no_progress: bool,
-
     /// Which dimension(s) to process. Only applies if path is a world directory.
     #[arg(short, long, value_enum, default_value = "all")]
     dimension: DimensionArg,
-
     /// World storage format. 'auto' detects based on directory layout.
     #[arg(long, value_enum, default_value = "auto")]
     format: FormatArg,
@@ -130,17 +123,20 @@ fn main() {
     // Start timing
     let start = std::time::Instant::now();
 
-    let config = Conf {
+    let config = Config {
+        policy: if args.delete_regions {
+            Policy::Regions
+        } else {
+            Policy::Chunks
+        },
         dry_run: args.dry_run,
-        inhabited_time_threshold: args.inhabited_time,
-        delete_regions: args.delete_regions,
-        no_progress: args.no_progress,
+        inhabited_time: args.inhabited_time,
+        show_progress: !args.no_progress,
+        dimensions: args.dimension.into(),
+        format: args.format.into_world_format(),
     };
 
-    let dimensions: Vec<Dimension> = args.dimension.into();
-
-    let world_format = args.format.into_world_format();
-    let result = match process_world_with_format(&args.path, &config, &dimensions, world_format) {
+    let result = match process_world(&args.path, &config) {
         Ok(result) => result,
         Err(e) => {
             error!("Processing failed: {e}");
@@ -149,54 +145,58 @@ fn main() {
     };
 
     let duration = start.elapsed();
+    report(&result, duration, config.dry_run);
+}
 
-    // Print per-dimension statistics
-    for dim_result in &result.dimension_results {
+/// Logs per-dimension and world totals.
+fn report(result: &ProcessingResult, duration: std::time::Duration, dry_run: bool) {
+    let (compacted_label, deleted_label) = if dry_run {
+        ("Would compact", "Would delete")
+    } else {
+        ("Compacted", "Deleted")
+    };
+
+    for dimension in &result.dimensions {
+        let chunks = dimension.total_chunk_stats;
         info!(
             "{}: {} regions, {} chunks ({} inhabited, {:.1}%)",
-            dim_result.dimension.name(),
-            dim_result.total_regions,
-            dim_result.total_chunk_stats.total,
-            dim_result.total_chunk_stats.inhabited,
-            if dim_result.total_chunk_stats.total > 0 {
-                (f64::from(dim_result.total_chunk_stats.inhabited))
-                    / f64::from(dim_result.total_chunk_stats.total)
-                    * 100.0
-            } else {
-                0.0
-            }
+            dimension.dimension.name(),
+            dimension.total_regions,
+            chunks.total,
+            chunks.inhabited,
+            chunks.inhabited_percentage()
         );
 
-        if dim_result.deleted_regions > 0 {
-            info!("  Deleted regions: {}", dim_result.deleted_regions);
+        if dimension.compacted_regions > 0 {
+            info!(
+                "  {compacted_label} regions: {}",
+                dimension.compacted_regions
+            );
+        }
+        if dimension.deleted_regions > 0 {
+            info!("  {deleted_label} regions: {}", dimension.deleted_regions);
         }
     }
 
-    // Print totals
     info!("===== TOTAL =====");
     info!(
         "Total processed: {} regions, {} chunks",
         result.total_regions, result.total_chunk_stats.total
     );
-
-    let inhabited_percentage = if result.total_chunk_stats.total > 0 {
-        (f64::from(result.total_chunk_stats.inhabited)) / f64::from(result.total_chunk_stats.total)
-            * 100.0
-    } else {
-        0.0
-    };
-
     info!(
         "Inhabited chunks: {} ({:.1}%)",
-        result.total_chunk_stats.inhabited, inhabited_percentage
+        result.total_chunk_stats.inhabited,
+        result.total_chunk_stats.inhabited_percentage()
     );
 
+    if result.compacted_regions > 0 {
+        info!("{compacted_label} regions: {}", result.compacted_regions);
+    }
     if result.deleted_regions > 0 {
-        info!("Deleted regions: {}", result.deleted_regions);
+        info!("{deleted_label} regions: {}", result.deleted_regions);
     }
 
     let chunks_per_second = f64::from(result.total_chunk_stats.total) / duration.as_secs_f64();
-
     info!("Completed in {duration:.2?}, {chunks_per_second:.0} chunks per second");
 }
 

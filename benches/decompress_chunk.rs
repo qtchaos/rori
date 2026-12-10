@@ -2,15 +2,12 @@
 use std::path::PathBuf;
 
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
-
-use rori::{
-    Region,
-    decompress::{decompress, decompress_partial, mmap_region},
-};
+use rori::compression::{decompress, decompress_partial};
+use rori::{Region, load_region};
 
 /// Load compressed chunk data from a region file
-fn load_region() -> Option<Region> {
-    mmap_region(
+fn sample_region() -> Option<Region> {
+    load_region(
         &PathBuf::from("benches/test_data/region_small/r.0.0.mca"),
         1,
     )
@@ -18,12 +15,12 @@ fn load_region() -> Option<Region> {
 }
 
 fn bench_decompress_full(c: &mut Criterion) {
-    let Some(region) = load_region() else {
+    let Some(region) = sample_region() else {
         eprintln!("Skipping bench_decompress_full: test data not found");
         return;
     };
 
-    let Some(Some(chunk)) = region.chunks.first().and_then(|row| row.first()) else {
+    let Some(chunk) = region.chunk(0, 0) else {
         eprintln!("Skipping bench_decompress_full: no chunks in test data");
         return;
     };
@@ -49,13 +46,14 @@ fn bench_decompress_full(c: &mut Criterion) {
 
     group.finish();
 }
+
 fn bench_decompress_partial(c: &mut Criterion) {
-    let Some(region) = load_region() else {
+    let Some(region) = sample_region() else {
         eprintln!("Skipping bench_decompress_partial: test data not found");
         return;
     };
 
-    let Some(Some(chunk)) = region.chunks.first().and_then(|row| row.first()) else {
+    let Some(chunk) = region.chunk(0, 0) else {
         eprintln!("Skipping bench_decompress_partial: no chunks in test data");
         return;
     };
@@ -89,12 +87,12 @@ fn bench_decompress_partial(c: &mut Criterion) {
 }
 
 fn bench_partial_vs_full_comparison(c: &mut Criterion) {
-    let Some(region) = load_region() else {
+    let Some(region) = sample_region() else {
         eprintln!("Skipping bench_partial_vs_full_comparison: test data not found");
         return;
     };
 
-    let Some(Some(chunk)) = region.chunks.first().and_then(|row| row.first()) else {
+    let Some(chunk) = region.chunk(0, 0) else {
         eprintln!("Skipping bench_decompress_partial: no chunks in test data");
         return;
     };

@@ -9,3 +9,5 @@ benches/test_write
 PKGBUILD
 scripts
 .agents
+__pycache__/
+benches/compare

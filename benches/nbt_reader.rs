@@ -1,32 +1,26 @@
 #![allow(clippy::significant_drop_tightening)]
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
 use std::path::PathBuf;
 
-use rori::{
-    decompress::{decompress, mmap_region},
-    nbt::{NbtReader, NbtTag},
-};
+use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use rori::compression::decompress;
+use rori::load_region;
+use rori::nbt::{NbtReader, NbtTag};
 
 fn load_sample_chunk() -> Vec<u8> {
     // Load a real chunk from test data if available, otherwise use empty vec
-    mmap_region(
+    load_region(
         &PathBuf::from("benches/test_data/region_small/r.0.0.mca"),
         1,
     )
     .ok()
     .and_then(|region| {
         let compression = region.compression;
-        region
-            .chunks
-            .iter()
-            .flat_map(|row| row.iter())
-            .find_map(|chunk| {
-                chunk.as_ref().and_then(|c| {
-                    c.data
-                        .as_ref()
-                        .and_then(|compressed_data| decompress(compression, compressed_data).ok())
-                })
-            })
+        region.chunks().find_map(|chunk| {
+            chunk
+                .data
+                .as_ref()
+                .and_then(|compressed_data| decompress(compression, compressed_data).ok())
+        })
     })
     .unwrap_or_default()
 }
@@ -108,24 +102,19 @@ fn bench_nbt_reader_primitives(c: &mut Criterion) {
 }
 
 fn bench_nbt_skip_operations(c: &mut Criterion) {
-    let Ok(region_data) = mmap_region(&PathBuf::from("benches/test_data"), 1) else {
+    let Ok(region_data) = load_region(&PathBuf::from("benches/test_data"), 1) else {
         return;
     };
 
     let compression = region_data.compression;
 
     // Find a chunk with data and decompress it
-    let chunk_data = region_data
-        .chunks
-        .iter()
-        .flat_map(|row| row.iter())
-        .find_map(|chunk| {
-            chunk.as_ref().and_then(|c| {
-                c.data
-                    .as_ref()
-                    .and_then(|compressed_data| decompress(compression, compressed_data).ok())
-            })
-        });
+    let chunk_data = region_data.chunks().find_map(|chunk| {
+        chunk
+            .data
+            .as_ref()
+            .and_then(|compressed_data| decompress(compression, compressed_data).ok())
+    });
 
     let Some(chunk_data) = chunk_data else {
         return;
