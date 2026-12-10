@@ -2,6 +2,26 @@
 
 A highly multithreaded tool for deleting inactive chunks or regions in Minecraft worlds, focusing on performance and efficiency, designed to be used for large-scale world management.
 
+## Building
+
+Install Rust (nightly) and Cargo, then run:
+`cargo build --release`
+
+To build the PGO optimized version, run:
+`./pgo.sh`
+
+## Usage
+
+Process all dimensions without pruning, useful for statistics:
+```bash
+rori /path/to/world --dry-run
+```
+
+Prune all dimensions:
+```bash
+rori /path/to/world
+```
+
 ## Benchmarks
 
 Measured on a Ryzen 5 5500 (6 cores / 12 threads), 32 GB RAM, NVMe SSD, CachyOS (kernel 7.3.7).
@@ -35,9 +55,6 @@ Prune time on a 400-region dataset (230,509 chunks):
 | PotatoPeeler | 47.74 s | 15.35 s | 7.69 s |
 | ChunkCleaner | - | - | 36.40 s |
 
-The 1,600-region dataset holds 918,788 chunks (6.24 GB); every tool ran at a 200-tick threshold
-with 12 threads, with three runs each to average out results.
-
 ### Profile-guided builds
 
 `./pgo.sh` builds a PGO binary to squeeze out more performance.
@@ -49,24 +66,7 @@ with 12 threads, with three runs each to average out results.
 | Prune CPU time, 400 regions | 2.92 s | 2.83 s | −3% |
 | Binary size | 1,248,952 B | 1,200,488 B | −3.9% |
 
-## Chunk vs Region Mode
-
-<img src="https://raw.githubusercontent.com/qtchaos/rori/refs/heads/master/.github/assets/chunks.png" alt="Chunk Mode" width="200">
-<img src="https://raw.githubusercontent.com/qtchaos/rori/refs/heads/master/.github/assets/regions.png" alt="Region Mode" width="200">
-
-## Usage
-
-### Basic Usage
-
-Process an entire world (all dimensions):
-```bash
-rori /path/to/world --dry-run
-```
-
-Process a specific region directory:
-```bash
-rori /path/to/world/region --dry-run
-```
+## Advanced Usage
 
 ### Library Use
 
@@ -132,17 +132,14 @@ rori /path/to/world --dimension overworld --threads 8
 | `-d` `--dimension`      | `all`             | Which dimension(s) to process: `all`, `overworld`, `nether`, or `end`            |
 | `--no-progress`         | `false`           | Disable progress bar                                                              |
 
+## Chunk vs Region Mode
+
+<img src="https://raw.githubusercontent.com/qtchaos/rori/refs/heads/master/.github/assets/chunks.png" alt="Chunk Mode" width="200">
+<img src="https://raw.githubusercontent.com/qtchaos/rori/refs/heads/master/.github/assets/regions.png" alt="Region Mode" width="200">
+
 ## Crash safety
 
 Each region file is replaced atomically to ensure that no data can be corrupted if the pruning process dies abruptly. The compacted region is first written to a temporary file, then flushed to the disk and renamed to the original to overwrite it. If the program dies before renaming to the original then a temporary file is left on disk (`*.rori-tmp`) and are ignored by the directory scan.
-
-## Building
-
-Install Rust (nightly) and Cargo, then run:
-`cargo build --release`
-
-To build the PGO + BOLT optimized version, run:
-`./pgo.sh`
 
 ## Disclaimer
 
