@@ -8,21 +8,18 @@ use rori::nbt::{NbtReader, NbtTag};
 
 fn load_sample_chunk() -> Vec<u8> {
     // Load a real chunk from test data if available, otherwise use empty vec
-    load_region(
-        &PathBuf::from("benches/test_data/region_small/r.0.0.mca"),
-        1,
-    )
-    .ok()
-    .and_then(|region| {
-        let compression = region.compression;
-        region.chunks().find_map(|chunk| {
-            chunk
-                .data
-                .as_ref()
-                .and_then(|compressed_data| decompress(compression, compressed_data).ok())
+    load_region(&PathBuf::from("benches/test_data/region/r.0.0.mca"), 1)
+        .ok()
+        .and_then(|region| {
+            let compression = region.compression;
+            region.chunks().find_map(|chunk| {
+                chunk
+                    .data
+                    .as_ref()
+                    .and_then(|compressed_data| decompress(compression, compressed_data).ok())
+            })
         })
-    })
-    .unwrap_or_default()
+        .unwrap_or_default()
 }
 
 fn bench_nbt_reader_search(c: &mut Criterion) {
@@ -102,7 +99,8 @@ fn bench_nbt_reader_primitives(c: &mut Criterion) {
 }
 
 fn bench_nbt_skip_operations(c: &mut Criterion) {
-    let Ok(region_data) = load_region(&PathBuf::from("benches/test_data"), 1) else {
+    let Ok(region_data) = load_region(&PathBuf::from("benches/test_data/region/r.0.0.mca"), 1)
+    else {
         return;
     };
 

@@ -7,11 +7,7 @@ use rori::{Region, load_region};
 
 /// Load compressed chunk data from a region file
 fn sample_region() -> Option<Region> {
-    load_region(
-        &PathBuf::from("benches/test_data/region_small/r.0.0.mca"),
-        1,
-    )
-    .ok()
+    load_region(&PathBuf::from("benches/test_data/region/r.0.0.mca"), 1).ok()
 }
 
 fn bench_decompress_full(c: &mut Criterion) {
