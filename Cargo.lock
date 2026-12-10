@@ -700,6 +700,7 @@ version = "0.4.0"
 dependencies = [
  "clap",
  "codspeed-criterion-compat",
+ "console",
  "env_logger",
  "flate2",
  "indicatif",

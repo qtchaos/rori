@@ -100,17 +100,6 @@ impl Layout {
         Self::RegionDirectory
     }
 
-    pub(crate) fn describe(&self) -> String {
-        match self {
-            Self::Legacy => "Processing as legacy world directory".to_owned(),
-            Self::Modern => "Processing as modern world directory".to_owned(),
-            Self::Server { level_name } => {
-                format!("Processing as server root, level-name: {level_name}")
-            }
-            Self::RegionDirectory => "Processing as single region directory".to_owned(),
-        }
-    }
-
     pub(crate) fn region_dir(&self, root: &Path, dimension: Dimension) -> PathBuf {
         match self {
             Self::Legacy => root.join(dimension.region_path(WorldFormat::Legacy)),
