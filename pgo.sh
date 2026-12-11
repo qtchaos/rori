@@ -17,10 +17,7 @@ if [[ ! -x $profdata ]]; then
   exit 1
 fi
 
-# RUSTFLAGS replaces build.rustflags from .cargo/config.toml instead of adding to it, so the
-# target flags are mirrored here. Keep them in sync with that file. `out` is absolute because
-# cargo runs each dependency's rustc in that package's directory.
-target_flags=(-C target-cpu=native -C target-feature=+sse2,+sse3,+sse4.1,+sse4.2,+avx,+avx2)
+target_flags=(-C target-cpu=native)
 threads=$(nproc)
 
 rm -rf "$out"

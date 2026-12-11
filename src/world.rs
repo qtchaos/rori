@@ -6,8 +6,11 @@ use std::path::{Path, PathBuf};
 /// Represents a Minecraft dimension
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dimension {
+    /// The overworld, `region/` in either layout.
     Overworld,
+    /// The nether, `DIM-1/region` or `dimensions/minecraft/the_nether/region`.
     Nether,
+    /// The end, `DIM1/region` or `dimensions/minecraft/the_end/region`.
     End,
 }
 
@@ -26,7 +29,7 @@ impl Dimension {
 
     /// Get the region directory path within a world directory for the given format.
     #[must_use]
-    pub const fn region_path(&self, format: WorldFormat) -> &'static str {
+    pub const fn region_path(self, format: WorldFormat) -> &'static str {
         match (self, format) {
             (Self::Overworld, WorldFormat::Legacy) => "region",
             (Self::Nether, WorldFormat::Legacy) => "DIM-1/region",
@@ -39,7 +42,7 @@ impl Dimension {
 
     /// Get a human-readable name for this dimension
     #[must_use]
-    pub const fn name(&self) -> &'static str {
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Overworld => "Overworld",
             Self::Nether => "Nether",
@@ -52,16 +55,17 @@ impl Dimension {
 ///
 /// The modern layout is checked first because it is the more specific one.
 #[must_use]
-pub fn detect_world_format(path: &Path) -> Option<WorldFormat> {
-    // Check modern layout first (more specific)
-    if path.join("dimensions/minecraft/overworld/region").exists()
-        || path.join("dimensions/minecraft/the_nether/region").exists()
-        || path.join("dimensions/minecraft/the_end/region").exists()
-    {
+pub fn detect_world_format(root: &Path) -> Option<WorldFormat> {
+    let has_region_directory = |format| {
+        Dimension::ALL
+            .iter()
+            .any(|dimension| root.join(dimension.region_path(format)).exists())
+    };
+
+    if has_region_directory(WorldFormat::Modern) {
         return Some(WorldFormat::Modern);
     }
-    // Check legacy layout
-    if path.join("region").exists() || path.join("DIM-1").exists() || path.join("DIM1").exists() {
+    if has_region_directory(WorldFormat::Legacy) {
         return Some(WorldFormat::Legacy);
     }
     None
@@ -70,10 +74,8 @@ pub fn detect_world_format(path: &Path) -> Option<WorldFormat> {
 /// Where a world keeps its region directories.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Layout {
-    /// `region/`, `DIM-1/region`, `DIM1/region`.
-    Legacy,
-    /// `dimensions/minecraft/<namespace>/region/`.
-    Modern,
+    /// The standard world layout in a known storage format.
+    World(WorldFormat),
     /// A server root, where region directories are named after `level-name`.
     Server { level_name: String },
     /// The path is already a region directory.
@@ -82,12 +84,9 @@ pub enum Layout {
 
 impl Layout {
     /// Classifies the path, preferring an explicit format over detection.
-    pub(crate) fn detect(root: &Path, format: Option<WorldFormat>) -> Self {
+    pub fn detect(root: &Path, format: Option<WorldFormat>) -> Self {
         if let Some(format) = format.or_else(|| detect_world_format(root)) {
-            return match format {
-                WorldFormat::Legacy => Self::Legacy,
-                WorldFormat::Modern => Self::Modern,
-            };
+            return Self::World(format);
         }
 
         let properties = root.join("server.properties");
@@ -100,10 +99,10 @@ impl Layout {
         Self::RegionDirectory
     }
 
-    pub(crate) fn region_dir(&self, root: &Path, dimension: Dimension) -> PathBuf {
+    /// The region directory holding `dimension` under `root`.
+    pub fn region_dir(&self, root: &Path, dimension: Dimension) -> PathBuf {
         match self {
-            Self::Legacy => root.join(dimension.region_path(WorldFormat::Legacy)),
-            Self::Modern => root.join(dimension.region_path(WorldFormat::Modern)),
+            Self::World(format) => root.join(dimension.region_path(*format)),
             Self::Server { level_name } => root.join(match dimension {
                 Dimension::Overworld => format!("{level_name}/region"),
                 Dimension::Nether => format!("{level_name}_nether/region"),

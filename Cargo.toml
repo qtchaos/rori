@@ -1,7 +1,8 @@
 [package]
 name = "rori-mc"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
+rust-version = "1.90"
 readme = "README.md"
 description = "A highly multithreaded tool for deleting inactive chunks or regions in Minecraft worlds, focusing on performance and efficiency, designed to be used for large-scale world management."
 repository = "https://github.com/qtchaos/rori"
@@ -22,18 +23,12 @@ criterion = { package = "codspeed-criterion-compat", version = "6.1.0", default-
 clap = { version = "4.6.10", features = ["derive"] }
 console = { version = "0.16.0", default-features = false, features = ["std"] }
 env_logger = { version = "0.11.13", default-features = false }
-flate2 = { version = "1.1.11", default-features = false }
 libdeflater = "1.27.0"
 indicatif = { version = "0.18.6", default-features = false }
 log = "0.4.35"
 memchr = "2.8.4"
 rayon = "1.12.0"
 memmap2 = "0.9.12"
-
-[features]
-default = ["stream-zlib-rs"]
-stream-miniz = ["flate2/rust_backend"]
-stream-zlib-rs = ["flate2/zlib-rs"]
 
 [profile.dev]
 debug = "line-tables-only"

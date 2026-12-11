@@ -4,6 +4,7 @@ use crate::timing::StageTimings;
 
 /// Totals for one region, one dimension, or the whole run.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct ChunkStats {
     /// Total number of chunks processed in the region
     pub total: u32,
@@ -12,14 +13,12 @@ pub struct ChunkStats {
 }
 
 impl ChunkStats {
-    /// Merge another `ChunkStats` into this one
+    /// Adds another `ChunkStats` into this one.
     pub(crate) const fn merge(&mut self, other: Self) {
         self.total += other.total;
         self.inhabited += other.inhabited;
     }
-}
 
-impl ChunkStats {
     /// Share of scanned chunks that meet the threshold, in the range 0.0 to 100.0.
     #[must_use]
     pub fn inhabited_percentage(self) -> f64 {
@@ -40,6 +39,7 @@ impl ChunkStats {
 
 /// Counts and timings gathered while reading a single region file.
 #[derive(Debug, Default, Clone, Copy)]
+#[non_exhaustive]
 pub struct RegionStats {
     /// Aggregate chunk statistics
     pub chunks: ChunkStats,
