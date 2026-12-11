@@ -104,7 +104,7 @@ impl<'a> NbtReader<'a> {
     ///
     /// # Errors
     /// Returns [`NbtError::UnexpectedEof`] when fewer than eight bytes remain.
-    #[inline]
+    #[inline(always)]
     pub const fn read_u64_be(&mut self) -> Result<u64, NbtError> {
         let Some((bytes, rest)) = self.data.split_first_chunk::<8>() else {
             return Err(NbtError::UnexpectedEof);
@@ -117,7 +117,7 @@ impl<'a> NbtReader<'a> {
     ///
     /// # Errors
     /// Returns [`NbtError::UnexpectedEof`] when fewer than eight bytes remain.
-    #[inline]
+    #[inline(always)]
     pub fn read_i64_be(&mut self) -> Result<i64, NbtError> {
         self.read_u64_be().map(u64::cast_signed)
     }
