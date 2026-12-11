@@ -2,14 +2,6 @@
 
 A highly multithreaded tool for deleting inactive chunks or regions in Minecraft worlds, focusing on performance and efficiency, designed to be used for large-scale world management.
 
-## Building
-
-Install Rust (nightly) and Cargo, then run:
-`cargo build --release`
-
-To build the PGO optimized version, run:
-`./pgo.sh`
-
 ## Usage
 
 Process all dimensions without pruning, useful for statistics:
@@ -22,107 +14,25 @@ Prune all dimensions:
 rori /path/to/world
 ```
 
-## Benchmarks
+## Comparison
 
-Measured on a Ryzen 5 5500 (6 cores / 12 threads), 32 GB RAM, NVMe SSD, CachyOS (kernel 7.3.7).
-
-### Scan only (dry run)
+### Scan
 
 | Tool | Version | Time | Throughput | Peak RSS |
 | --- | --- | ---: | ---: | ---: |
-| **rori** | 0.4.0 | **0.92 s** | ~1.0M chunks/s | 109 MiB |
-| PotatoPeeler | 1.3.0 | 24.88 s | 36,925 chunks/s | 364 MiB |
-| ChunkCleaner | 0.0.12 | 121.00 s | 7,593 chunks/s | 13 MiB |
+| **rori** | 0.5.0 | **167 ms** | 1.39M chunks/s | 132 MiB |
+| PotatoPeeler | 1.3.0 | 7.12 s | 32.5k chunks/s | 361 MiB |
+| ChunkCleaner | 0.0.12 | 31.9 s | 7.3k chunks/s | 11 MiB |
 
 ### Prune
 
-| Tool | Granularity | Time | Chunks kept | Chunks/s | Region files left | Size after | Peak RSS |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **rori (chunks)** | chunk | **2.29 s** | 23,409 | 401,647 | 565 | 188 MB | 150 MiB |
-| **rori (regions)** | region | **1.72 s** | 542,182 | 534,164 | 565 | 4,047 MB | 95 MiB |
-| Thanos | chunk | 5.64 s | 23,409 | 163,012 | 565 | 188 MB | 281 MiB |
-| PotatoPeeler | chunk | 30.05 s | 23,409 | 30,572 | 1,600 | 197 MB | 364 MiB |
-| ChunkCleaner | region | 141.60 s | 542,182 | 6,489 | 565 | 4,047 MB | 17 MiB |
-
-### Thread scaling
-
-Prune time on a 400-region dataset (230,509 chunks):
-
-| Tool | 1 thread | 4 threads | 12 threads |
-| --- | ---: | ---: | ---: |
-| **rori (chunks)** | **2.92 s** | **1.37 s** | **0.59 s** |
-| Thanos | 9.88 s | 3.07 s | 1.76 s |
-| PotatoPeeler | 47.74 s | 15.35 s | 7.69 s |
-| ChunkCleaner | - | - | 36.40 s |
-
-### Profile-guided builds
-
-`./pgo.sh` builds a PGO binary to squeeze out more performance.
-
-| | Release | PGO | Change |
-| --- | ---: | ---: | ---: |
-| Scan, 12 threads | 790 ms | 723 ms | −8.5% |
-| Scan, 1 thread | 5.97 s | 5.83 s | −2.3% |
-| Prune CPU time, 400 regions | 2.92 s | 2.83 s | −3% |
-| Binary size | 1,248,952 B | 1,200,488 B | −3.9% |
-
-## Advanced Usage
-
-### Library Use
-
-```rust
-use std::path::Path;
-
-use rori::{Config, Dimension, Policy, process_world};
-
-let config = Config::new()
-    .with_dimensions([Dimension::Overworld])
-    .with_inhabited_time(200)
-    .with_policy(Policy::Regions)
-    .with_dry_run(true);
-
-let result = process_world(Path::new("/path/to/world"), &config)?;
-println!("{} regions compacted", result.compacted_regions);
-
-// Region files that could not be read are reported, not logged or skipped silently.
-for failure in &result.failures {
-    eprintln!("{}: {}", failure.path.display(), failure.message);
-}
-```
-
-Scan one region file for inspection with `load_region`, which returns a `Region` whose
-`chunk(x, z)` accessor returns `Option<&Chunk>` and whose `chunks()` returns every present
-chunk.
-
-### Dimension Selection
-
-Process only specific dimensions:
-```bash
-# Process only the Overworld
-rori /path/to/world --dimension overworld
-
-# Process only the Nether
-rori /path/to/world --dimension nether
-
-# Process only the End
-rori /path/to/world --dimension end
-
-# Process all dimensions (default)
-rori /path/to/world --dimension all
-```
-
-### Advanced Examples
-
-```bash
-# Process all dimensions with custom inhabited time threshold
-rori /path/to/world --inhabited-time 200 --dimension all
-
-# Delete regions instead of individual chunks in the Nether
-rori /path/to/world --dimension nether --delete-regions
-
-# Process only Overworld with 8 threads
-rori /path/to/world --dimension overworld --threads 8
-```
+| Tool | Version | Mode | Time| Chunks/s | Size after | Peak RSS |
+| --- | --- | --- | ---: |---: | ---: | ---: |
+| **rori** | 0.5.0 | chunk | **187 ms** | 1.24M |47.8 MB | 139 MiB |
+| **rori** | 0.5.0 | region | **172 ms** | 1.35M | 1.03 GB | 132 MiB |
+| Thanos | 3.1.0 | chunk | 1.62 s | 143k | 47.8 MB | 36 MiB |
+| PotatoPeeler | 1.3.0 | chunk | 6.93 s | 33k | 49.9 MB | 367 MiB |
+| ChunkCleaner | 0.0.12 | region | 32.2 s  | 7.2k | 1.03 GB | 10 MiB |
 
 ## Arguments
 
@@ -131,7 +41,7 @@ rori /path/to/world --dimension overworld --threads 8
 | `-h`                    |                   | See the arguments and their usage                                                 |
 | `-v` `--verbose`        |                   | Increased verbosity, `-vv` for traces                                             |
 | `--dry-run`             | `false`           | Report what would happen without changing any file                                |
-| `-t` `--threads`        | `num_cpus::get()` | Number of threads to use for processing regions in parallel                       |
+| `-t` `--threads`        | available CPUs    | Number of threads to use for processing regions in parallel                       |
 | `-i` `--inhabited-time` | `100`             | Chunks with InhabitedTime below or equal to this threshold will be deleted        |
 | `--delete-regions`      | `false`           | Delete whole region files instead of individual chunks                            |
 | `-d` `--dimension`      | `all`             | Which dimension(s) to process: `all`, `overworld`, `nether`, or `end`            |
@@ -142,10 +52,6 @@ rori /path/to/world --dimension overworld --threads 8
 
 <img src="https://raw.githubusercontent.com/qtchaos/rori/refs/heads/master/.github/assets/chunks.png" alt="Chunk Mode" width="200">
 <img src="https://raw.githubusercontent.com/qtchaos/rori/refs/heads/master/.github/assets/regions.png" alt="Region Mode" width="200">
-
-## Crash safety
-
-Each region file is replaced atomically to ensure that no data can be corrupted if the pruning process dies abruptly. The compacted region is first written to a temporary file, then flushed to the disk and renamed to the original to overwrite it. If the program dies before renaming to the original then a temporary file is left on disk (`*.rori-tmp`) and are ignored by the directory scan.
 
 ## Disclaimer
 

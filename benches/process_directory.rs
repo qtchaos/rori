@@ -23,12 +23,6 @@ fn bench_dry_process_directory(c: &mut Criterion) {
         .with_progress(false)
         .with_dimensions(Dimension::ALL);
 
-    c.bench_function("process_directory_partial_1kb", |b| {
-        b.iter(|| {
-            process_world(path, &options).expect("bench process_directory_partial_1kb failed");
-        });
-    });
-
     c.bench_function("process_directory_full", |b| {
         b.iter(|| {
             process_world(path, &options).expect("bench process_directory_full failed");

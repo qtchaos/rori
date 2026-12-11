@@ -1,6 +1,6 @@
-//! Region file layout: sector constants, chunk metadata, and the inspection model.
+//! Region file layout: sector constants and the chunk inspection model.
 
-use crate::error::ProcessError;
+use crate::compression::CompressionType;
 use crate::stats::RegionStats;
 
 /// Minecraft regions are 32x32 chunks
@@ -8,36 +8,6 @@ pub const REGION_SIZE: usize = 32;
 
 /// Region file sector size in bytes
 pub const SECTOR_SIZE: usize = 4096;
-
-/// Compression types used in Minecraft region files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompressionType {
-    /// `GZip` compression (type 1)
-    GZip,
-    /// `Zlib` compression (type 2)
-    Zlib,
-}
-
-impl CompressionType {
-    /// Parse compression type from a byte value.
-    #[inline(always)]
-    pub fn from_byte(byte: u8) -> Result<Self, ProcessError> {
-        match byte {
-            1 => Ok(Self::GZip),
-            2 => Ok(Self::Zlib),
-            _ => Err(ProcessError::ChunkError("Unknown compression type".into())),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct ChunkMetadata {
-    pub(crate) compression: CompressionType,
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) x: usize,
-    pub(crate) z: usize,
-}
 
 /// One parsed region file: its chunk grid plus aggregate statistics.
 ///
@@ -48,7 +18,7 @@ pub struct Region {
     grid: Vec<Option<Chunk>>,
     /// Counts and timings gathered while reading this region
     pub stats: RegionStats,
-    /// Compression of the first chunk; each chunk records its own compression on disk
+    /// Compression recorded by the chunk that was read first
     pub compression: CompressionType,
 }
 
@@ -65,10 +35,12 @@ impl Region {
         self.grid[x + z * REGION_SIZE] = Some(chunk);
     }
 
-    /// Returns the chunk at column `x`, row `z`, or `None` when that slot is empty.
+    /// Returns the chunk at column `x`, row `z`, or `None` when that slot is empty or outside the
+    /// 32x32 grid.
     #[must_use]
     pub fn chunk(&self, x: usize, z: usize) -> Option<&Chunk> {
-        self.grid.get(x + z * REGION_SIZE)?.as_ref()
+        let index = z.checked_mul(REGION_SIZE)?.checked_add(x)?;
+        self.grid.get(index)?.as_ref()
     }
 
     /// Iterates over every chunk present in the region.

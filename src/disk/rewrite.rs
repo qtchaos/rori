@@ -1,15 +1,21 @@
 //! Atomic region replacement: build a compacted image, then rename it into place.
 
 use std::fs;
-use std::io::Write;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use log::warn;
 
-use crate::disk::region::{CompressionType, REGION_SIZE, SECTOR_SIZE};
+use crate::disk::header::ChunkMetadata;
+use crate::disk::region::{REGION_SIZE, SECTOR_SIZE};
 use crate::disk::scan::ScannedChunk;
 use crate::error::ProcessError;
 
+/// Replaces `region_path` with a copy that holds only the chunks above the threshold.
+///
+/// # Errors
+/// Returns [`ProcessError`] when the replacement image cannot be built, written, or renamed into
+/// place. A failure leaves the original file untouched.
 pub fn rewrite_region(
     region_path: &Path,
     chunks: &[ScannedChunk],
@@ -51,8 +57,15 @@ fn build_compacted_region(
 ) -> Result<([u8; 2 * SECTOR_SIZE], Vec<u8>), ProcessError> {
     // First sector: chunk offsets. Second sector: chunk timestamps (zeroed for removed chunks).
     let mut header = [0u8; 2 * SECTOR_SIZE];
-    let mut body = Vec::with_capacity(raw_region.len());
-    let mut next_sector = 2usize;
+    // Size the body for the chunks that survive, not for the whole source region: a region that
+    // keeps a tenth of its chunks would otherwise allocate ten times the memory it writes.
+    let kept_bytes: usize = chunks
+        .iter()
+        .filter(|chunk| chunk.inhabited_time > i64::from(inhabited_time_threshold))
+        .map(|chunk| chunk.metadata.end - chunk.metadata.start + size_of::<u32>() + 1)
+        .sum();
+    let mut body = Vec::with_capacity(kept_bytes + SECTOR_SIZE);
+    let mut next_sector = 2_usize;
 
     for chunk in chunks {
         if chunk.inhabited_time <= i64::from(inhabited_time_threshold) {
@@ -60,19 +73,16 @@ fn build_compacted_region(
         }
 
         let meta = chunk.metadata;
-        let compressed = raw_region.get(meta.start..meta.end).ok_or_else(|| {
-            ProcessError::ChunkError(format!(
-                "Chunk ({}, {}) points outside region data",
-                meta.x, meta.z
-            ))
-        })?;
+        let compressed = raw_region
+            .get(meta.start..meta.end)
+            .ok_or_else(|| outside_region(meta))?;
 
-        // The length field counts the compression byte and payload, but the
+        // The length field counts the compression byte and the payload, but the
         // on-disk record and its sector allocation also include these four bytes.
         let exact_len = compressed.len() + 1;
         let record_len = exact_len + size_of::<u32>();
         let exact_len_u32 = u32::try_from(exact_len)
-            .map_err(|_| ProcessError::ChunkError("Chunk payload too large".into()))?;
+            .map_err(|_| ProcessError::Corrupt("chunk payload is too large".into()))?;
         let sector_count = record_len.div_ceil(SECTOR_SIZE);
         if sector_count > 255 {
             warn!("Chunk ({}, {}) too large, skipping", meta.x, meta.z);
@@ -80,19 +90,23 @@ fn build_compacted_region(
         }
 
         body.extend_from_slice(&exact_len_u32.to_be_bytes());
-        body.push(match meta.compression {
-            CompressionType::GZip => 1,
-            CompressionType::Zlib => 2,
-        });
+        body.push(meta.compression.to_byte());
         body.extend_from_slice(compressed);
         body.resize(body.len() + (sector_count * SECTOR_SIZE - record_len), 0);
 
         let entry = (meta.x + meta.z * REGION_SIZE) * 4;
         let location = (next_sector << 8) | sector_count;
-        header[entry..entry + 4]
-            .copy_from_slice(&u32::try_from(location).unwrap_or(u32::MAX).to_be_bytes());
-        header[SECTOR_SIZE + entry..SECTOR_SIZE + entry + 4]
-            .copy_from_slice(&raw_region[SECTOR_SIZE + entry..SECTOR_SIZE + entry + 4]);
+        header[entry..entry + 4].copy_from_slice(
+            &u32::try_from(location)
+                .map_err(|_| {
+                    ProcessError::Corrupt("compacted region needs more than 2^24 sectors".into())
+                })?
+                .to_be_bytes(),
+        );
+        // The timestamp is metadata of the chunk itself, so it follows the chunk.
+        if let Some(timestamp) = raw_region.get(SECTOR_SIZE + entry..SECTOR_SIZE + entry + 4) {
+            header[SECTOR_SIZE + entry..SECTOR_SIZE + entry + 4].copy_from_slice(timestamp);
+        }
 
         next_sector += sector_count;
     }
@@ -100,13 +114,20 @@ fn build_compacted_region(
     Ok((header, body))
 }
 
+fn outside_region(meta: ChunkMetadata) -> ProcessError {
+    ProcessError::Corrupt(format!(
+        "chunk ({}, {}) points outside region data",
+        meta.x, meta.z
+    ))
+}
+
 /// Path of the in-flight copy. The suffix is not `.mca`, so a leftover from a killed
 /// run is never mistaken for a region file. The pid keeps concurrent runs apart.
 pub fn pending_region_path(region_path: &Path) -> Result<PathBuf, ProcessError> {
     let file_name = region_path.file_name().ok_or_else(|| {
-        ProcessError::RegionError(format!(
-            "Region path has no file name: {}",
-            region_path.display()
+        ProcessError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("region path has no file name: {}", region_path.display()),
         ))
     })?;
     let mut name = file_name.to_os_string();

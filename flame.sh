@@ -1,3 +1,7 @@
+#!/usr/bin/env bash
+# Records a flame graph for one dry run over the test fixtures.
+set -euo pipefail
+
 # Install cargo-flamegraph
 
 cargo install flamegraph

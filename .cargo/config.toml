@@ -1,7 +1,2 @@
 [build]
-rustflags = [
-    "-C",
-    "target-cpu=native",
-    "-C",
-    "target-feature=+sse2,+sse3,+sse4.1,+sse4.2,+avx,+avx2",
-]
+rustflags = ["-C", "target-cpu=native"]

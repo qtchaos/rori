@@ -33,27 +33,24 @@
 //! - `pipeline` turns region counts into an [`Action`] and carries it out.
 //! - `world` resolves dimension directories; `stats` and `timing` hold measurements.
 //!
-//! Everything a caller needs is re-exported here, so the module tree is an implementation detail.
+//! The types a caller needs are re-exported here, so the module tree is otherwise an
+//! implementation detail. [`compression`] and [`nbt`] stay public because callers may want to
+//! decompress or parse a chunk themselves.
 
+#![deny(missing_docs)]
 pub mod compression;
-
-pub mod nbt;
-
 mod disk;
-
 mod error;
-
+pub mod nbt;
 mod pipeline;
-
 mod progress;
-
 mod stats;
-
 mod timing;
-
 mod world;
 
-pub use disk::{Chunk, CompressionType, Region, load_region};
+pub use compression::CompressionType;
+pub use disk::load_region;
+pub use disk::region::{Chunk, REGION_SIZE, Region, SECTOR_SIZE};
 pub use error::ProcessError;
 pub use pipeline::{
     Action, Config, DimensionResult, Policy, ProcessingResult, RegionFailure, RegionOutcome,
@@ -61,4 +58,5 @@ pub use pipeline::{
 };
 pub use progress::log_writer;
 pub use stats::{ChunkStats, RegionStats};
+pub use timing::StageTimings;
 pub use world::{Dimension, WorldFormat, detect_world_format};

@@ -2,30 +2,29 @@
 
 use memchr::memmem;
 
-use crate::nbt::reader::{ERR_NOT_COMPOUND, ERR_NOT_FOUND, NbtError, NbtReader, NbtTag, NbtValue};
+use crate::nbt::error::NbtError;
+use crate::nbt::reader::NbtReader;
+use crate::nbt::tag::{NbtTag, NbtValue};
 
+/// A `Long` tag named `InhabitedTime`: type byte, name length, and name.
 const INHABITED_TIME_TAG: &[u8] = b"\x04\x00\x0dInhabitedTime";
 
-/// The `InhabitedTime` lookup result for one chunk.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TimeResult {
-    /// Ticks players have spent in the chunk, absent when the field is missing or negative.
-    pub time: Option<i64>,
-}
+/// The field name alone, for the structural parser.
+const INHABITED_TIME_FIELD: &[u8] = b"InhabitedTime";
 
-/// Gets the `InhabitedTime` field from chunk NBT data.
+/// Reads the `InhabitedTime` field from chunk NBT data.
 ///
-/// # Arguments
-/// * `chunk_data` - Raw NBT data from a Minecraft chunk
+/// The value is returned as stored, including a negative one; callers decide what an impossible
+/// value means.
 ///
+/// # Errors
+/// Returns [`NbtError`] when the payload is truncated, is not a compound, or does not hold a `Long`
+/// field named `InhabitedTime`.
 #[inline]
-pub fn get_inhabited_time(chunk_data: &[u8]) -> Result<TimeResult, NbtError> {
-    const INHABITED_TIME: &[u8] = b"InhabitedTime";
-
-    // Prefetch the beginning of the chunk data into cache.
-    // Use a compile-time cfg check instead of is_x86_feature_detected!, which
-    // allocates a thread-local on first access and causes Valgrind false positives.
-
+pub fn get_inhabited_time(chunk_data: &[u8]) -> Result<i64, NbtError> {
+    // Prefetch the beginning of the chunk data into cache. A `cfg` check is used instead of
+    // `is_x86_feature_detected!`, which allocates a thread-local on first access and causes
+    // Valgrind false positives.
     #[cfg(all(target_arch = "x86_64", target_feature = "sse"))]
     if chunk_data.len() >= 64 {
         // SAFETY: the `len() >= 64` guard proves the pointer is inside the allocation, and
@@ -39,44 +38,32 @@ pub fn get_inhabited_time(chunk_data: &[u8]) -> Result<TimeResult, NbtError> {
     }
 
     let mut reader = NbtReader::new(chunk_data);
-
-    // Read root compound tag
     let tag_type = NbtTag::from_u8(reader.read_u8()?)?;
     if tag_type != NbtTag::Compound {
-        return Err(NbtError::InvalidFormat(ERR_NOT_COMPOUND.into()));
+        return Err(NbtError::NotCompound);
     }
-
-    // Skip root tag name
     reader.skip_string()?;
 
-    // Search through the root compound for InhabitedTime.
-    // search_compound_for_field returning Ok already guarantees the field was found,
-    // so no further byte_pos check is needed (and byte_pos == 0 would be a valid offset).
-    let (time, _byte_pos) = reader.search_compound_for_field(INHABITED_TIME, chunk_data)?;
-    if let Some(NbtValue::Long(time)) = time {
-        Ok(TimeResult { time: Some(time) })
-    } else {
-        Err(NbtError::InvalidFormat(ERR_NOT_FOUND.into()))
+    match reader.search_compound_for_field(INHABITED_TIME_FIELD, chunk_data)? {
+        (NbtValue::Long(time), _) => Ok(time),
+        _ => Err(NbtError::UnsupportedValue),
     }
 }
 
-/// Searches decompressed chunk NBT for the `InhabitedTime` field by scanning for its tag bytes.
+/// Scans decompressed chunk NBT for the `InhabitedTime` tag without parsing its structure.
 ///
-/// This is the fast path: it does not parse the surrounding structure, so it can find a tag that
-/// a strict parser would reject in a malformed chunk. Returns `None` when the tag is absent or
-/// holds a negative value.
+/// The whole tag encoding is matched — type byte, name length, and name — so a match is the field
+/// itself rather than a coincidence inside another value's bytes. The value is returned as stored,
+/// including a negative one.
 #[inline]
 #[must_use]
-pub fn find_inhabited_time_fast(chunk_data: &[u8]) -> Option<TimeResult> {
-    let value_start = memmem::find(chunk_data, INHABITED_TIME_TAG)? + INHABITED_TIME_TAG.len();
-    let value = chunk_data.get(value_start..value_start + 8)?;
-    let time = i64::from_be_bytes(value.try_into().ok()?);
-
-    if time >= 0 {
-        Some(TimeResult { time: Some(time) })
-    } else {
-        None
-    }
+pub fn find_inhabited_time_fast(chunk_data: &[u8]) -> Option<i64> {
+    let value_start =
+        memmem::find(chunk_data, INHABITED_TIME_TAG)?.checked_add(INHABITED_TIME_TAG.len())?;
+    let value_end = value_start.checked_add(size_of::<i64>())?;
+    let bytes = chunk_data.get(value_start..value_end)?;
+    let value: [u8; size_of::<i64>()] = bytes.try_into().ok()?;
+    Some(i64::from_be_bytes(value))
 }
 
 #[cfg(test)]
@@ -94,5 +81,21 @@ mod tests {
             // Must report an error rather than panic or read out of bounds.
             assert!(get_inhabited_time(&data).is_err(), "length={length}");
         }
+    }
+
+    #[test]
+    fn fast_scan_finds_the_value_after_the_tag() {
+        let mut data = vec![10_u8, 0, 0];
+        data.extend_from_slice(INHABITED_TIME_TAG);
+        data.extend_from_slice(&1234_i64.to_be_bytes());
+        assert_eq!(find_inhabited_time_fast(&data), Some(1234));
+    }
+
+    #[test]
+    fn fast_scan_rejects_a_truncated_value() {
+        let mut data = vec![10_u8, 0, 0];
+        data.extend_from_slice(INHABITED_TIME_TAG);
+        data.extend_from_slice(&[0, 0, 0]);
+        assert_eq!(find_inhabited_time_fast(&data), None);
     }
 }
